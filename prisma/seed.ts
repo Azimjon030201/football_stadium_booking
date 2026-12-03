@@ -105,6 +105,75 @@ const stadiumTemplates = [
     longitude: 66.9597,
     phone: '+998711000003',
   },
+   {
+    ownerEmail: 'owner1@stadium.local',
+    name: 'Bunyodkor Mini Arena',
+    description: 'Chilonzor tumanidagi zamonaviy mini-futbol maydoni.',
+    address: 'Toshkent shahri, Chilonzor tumani, Bunyodkor shoh ko‘chasi 52',
+    latitude: 41.2858,
+    longitude: 69.2036,
+    phone: '+998900000001',
+  },
+  {
+    ownerEmail: 'owner2@stadium.local',
+    name: 'Yunusobod Sport Arena',
+    description: 'Yopiq va ochiq maydonlarga ega qulay futbol majmuasi.',
+    address: 'Toshkent shahri, Yunusobod tumani, Amir Temur shoh ko‘chasi 108',
+    latitude: 41.3405,
+    longitude: 69.2845,
+    phone: '+998900000002',
+    status: StadiumStatus.ACTIVE,
+  },
+  {
+    ownerEmail: 'owner1@stadium.local',
+    name: 'Mirzo Ulug‘bek Pitch',
+    description: 'Do‘stona o‘yinlar va kechki mashg‘ulotlar uchun mini-futbol maydoni.',
+    address: "Toshkent shahri, Mirzo Ulug'bek tumani, Mustaqillik shoh ko‘chasi 75",
+    latitude: 41.3264,
+    longitude: 69.3182,
+    phone: '+998900000003',
+    status: StadiumStatus.ACTIVE,
+  },
+  {
+    ownerEmail: 'owner2@stadium.local',
+    name: 'Mirobod Football Hub',
+    description: 'Markazga yaqin joylashgan yuqori sifatli qoplamali maydon.',
+    address: 'Toshkent shahri, Mirobod tumani, Afrosiyob ko‘chasi 14',
+    latitude: 41.3018,
+    longitude: 69.2681,
+    phone: '+998900000004',
+    status: StadiumStatus.ACTIVE,
+  },
+  {
+    ownerEmail: 'owner1@stadium.local',
+    name: 'Yashnobod Olimpik Maydoni',
+    description: 'Keng maydon va qulay avtoturargohga ega sport maydoni.',
+    address: 'Toshkent shahri, Yashnobod tumani, Maxtumquli ko‘chasi 89',
+    latitude: 41.2982,
+    longitude: 69.3365,
+    phone: '+998900000005',
+    status: StadiumStatus.ACTIVE,
+  },
+  {
+    ownerEmail: 'owner2@stadium.local',
+    name: 'Sergeli Futzal & Mini',
+    description: 'Jamoaviy turnirlar va kundalik o‘yinlar uchun mo‘ljallangan stadion.',
+    address: 'Toshkent shahri, Sergeli tumani, Yangi Sergeli yo‘li 24',
+    latitude: 41.2246,
+    longitude: 69.2174,
+    phone: '+998900000006',
+    status: StadiumStatus.PENDING,
+  },
+  {
+    ownerEmail: 'owner1@stadium.local',
+    name: 'Chilonzor Qatortol Arena',
+    description: 'Qoralama holatidagi yangi mini-futbol maydoni ma’lumotlari.',
+    address: 'Toshkent shahri, Chilonzor tumani, Qatortol ko‘chasi 31',
+    latitude: 41.2791,
+    longitude: 69.1924,
+    phone: '+998900000007',
+    status: StadiumStatus.DRAFT,
+  },
 ] as const;
 
 const fieldTemplates = [
@@ -241,6 +310,9 @@ async function seedStadiumsAndFields(): Promise<void> {
       throw new Error(`Owner topilmadi: ${stadiumTemplate.ownerEmail}. Avval seedUsers bajarilishi kerak.`);
     }
 
+    const templateWithStatus = stadiumTemplate as (typeof stadiumTemplates)[number] & {
+      status?: StadiumStatus
+    }
     let stadium = await prisma.stadium.findFirst({
       where: {
         ownerId: owner.id,
@@ -260,7 +332,7 @@ async function seedStadiumsAndFields(): Promise<void> {
           latitude: stadiumTemplate.latitude,
           longitude: stadiumTemplate.longitude,
           phone: stadiumTemplate.phone,
-          status: StadiumStatus.ACTIVE,
+          status: templateWithStatus.status ?? StadiumStatus.ACTIVE,
         },
         select: { id: true },
       });
