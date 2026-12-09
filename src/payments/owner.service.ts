@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto (1)';
+import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto';
 
 @Injectable()
 export class OwnerService {

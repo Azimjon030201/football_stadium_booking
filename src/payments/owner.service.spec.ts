@@ -1,5 +1,5 @@
 import { UserRole } from '@prisma/client';
-import { OwnerService } from './owner.service (1)';
+import { OwnerService } from './owner.service';
 
 describe('OwnerService.getBookings', () => {
   const prisma: any = {
