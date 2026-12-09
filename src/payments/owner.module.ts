@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
-import { OwnerController } from './owner.controller (1)';
-import { OwnerService } from './owner.service (1)';
+import { OwnerController } from './owner.controller';
+import { OwnerService } from './owner.service';
 
 @Module({
   controllers: [OwnerController],

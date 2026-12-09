@@ -1,0 +1,94 @@
+diff --git a/src/app.module.ts b/src/app.module.ts
+index 20361ee..319ddcf 100644
+--- a/src/app.module.ts
++++ b/src/app.module.ts
+@@ -9,6 +9,7 @@ import { FieldsModule } from './fields/fields.module';
+ import { AvailabilityModule } from './availability/availability.module';
+ import { BookingsModule } from './bookings/bookings.module';
+ import { PaymentsModule } from './payments/payments.module';
++import { OwnerModule } from './payments/owner.module';
+ import { ScheduleModule } from '@nestjs/schedule';
+ 
+ @Module({
+@@ -23,6 +24,7 @@ import { ScheduleModule } from '@nestjs/schedule';
+     AvailabilityModule,
+     BookingsModule,
+     PaymentsModule,
++    OwnerModule,
+     ScheduleModule.forRoot(),
+   ],
+ })
+diff --git a/src/payments/dto/owner-bookings-query.dto (1).ts b/src/payments/dto/owner-bookings-query.dto.ts
+similarity index 100%
+rename from src/payments/dto/owner-bookings-query.dto (1).ts
+rename to src/payments/dto/owner-bookings-query.dto.ts
+diff --git a/src/payments/owner.controller (1).ts b/src/payments/owner.controller.ts
+similarity index 78%
+rename from src/payments/owner.controller (1).ts
+rename to src/payments/owner.controller.ts
+index 7d0efcc..b61fd12 100644
+--- a/src/payments/owner.controller (1).ts	
++++ b/src/payments/owner.controller.ts
+@@ -1,7 +1,7 @@
+ import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+ import { UserRole } from '@prisma/client';
+-import { OwnerService } from './owner.service (1)';
+-import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto (1)';
++import { OwnerService } from './owner.service';
++import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto';
+ // Loyihangizdagi mavjud guard/decorator'larga moslang:
+ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+ import { RolesGuard } from '../common/guards/roles.guard';
+@@ -19,9 +19,10 @@ export class OwnerController {
+ 
+   @Get('bookings')
+   getBookings(
+-    @CurrentUser() user: { id: string; role: UserRole },
++    @CurrentUser() user: { userId: string; role: UserRole },
+     @Query() query: OwnerBookingsQueryDto,
+   ) {
+-    return this.owner.getBookings(user, query);
++    // JWT strategy {userId, role} qaytaradi; servis esa {id, role} kutadi.
++    return this.owner.getBookings({ id: user.userId, role: user.role }, query);
+   }
+ }
+diff --git a/src/payments/owner.module.ts b/src/payments/owner.module.ts
+index db42f2c..060e00a 100644
+--- a/src/payments/owner.module.ts
++++ b/src/payments/owner.module.ts
+@@ -1,6 +1,6 @@
+ import { Module } from '@nestjs/common';
+-import { OwnerController } from './owner.controller (1)';
+-import { OwnerService } from './owner.service (1)';
++import { OwnerController } from './owner.controller';
++import { OwnerService } from './owner.service';
+ 
+ @Module({
+   controllers: [OwnerController],
+diff --git a/src/payments/owner.service.spec.ts b/src/payments/owner.service.spec.ts
+index 97221ed..9f25287 100644
+--- a/src/payments/owner.service.spec.ts
++++ b/src/payments/owner.service.spec.ts
+@@ -1,5 +1,5 @@
+ import { UserRole } from '@prisma/client';
+-import { OwnerService } from './owner.service (1)';
++import { OwnerService } from './owner.service';
+ 
+ describe('OwnerService.getBookings', () => {
+   const prisma: any = {
+diff --git a/src/payments/owner.service (1).ts b/src/payments/owner.service.ts
+similarity index 99%
+rename from src/payments/owner.service (1).ts
+rename to src/payments/owner.service.ts
+index 15aed04..c5a2122 100644
+--- a/src/payments/owner.service (1).ts	
++++ b/src/payments/owner.service.ts
+@@ -1,7 +1,7 @@
+ import { Injectable } from '@nestjs/common';
+ import { Prisma, UserRole } from '@prisma/client';
+ import { PrismaService } from '../prisma/prisma.service';
+-import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto (1)';
++import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto';
+ 
+ @Injectable()
+ export class OwnerService {

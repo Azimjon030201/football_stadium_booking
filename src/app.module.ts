@@ -9,6 +9,7 @@ import { FieldsModule } from './fields/fields.module';
 import { AvailabilityModule } from './availability/availability.module';
 import { BookingsModule } from './bookings/bookings.module';
 import { PaymentsModule } from './payments/payments.module';
+import { OwnerModule } from './payments/owner.module';
 import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
@@ -23,6 +24,7 @@ import { ScheduleModule } from '@nestjs/schedule';
     AvailabilityModule,
     BookingsModule,
     PaymentsModule,
+    OwnerModule,
     ScheduleModule.forRoot(),
   ],
 })

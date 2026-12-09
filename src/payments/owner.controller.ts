@@ -1,7 +1,7 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
-import { OwnerService } from './owner.service (1)';
-import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto (1)';
+import { OwnerService } from './owner.service';
+import { OwnerBookingsQueryDto } from './dto/owner-bookings-query.dto';
 // Loyihangizdagi mavjud guard/decorator'larga moslang:
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -19,9 +19,10 @@ export class OwnerController {
 
   @Get('bookings')
   getBookings(
-    @CurrentUser() user: { id: string; role: UserRole },
+    @CurrentUser() user: { userId: string; role: UserRole },
     @Query() query: OwnerBookingsQueryDto,
   ) {
-    return this.owner.getBookings(user, query);
+    // JWT strategy {userId, role} qaytaradi; servis esa {id, role} kutadi.
+    return this.owner.getBookings({ id: user.userId, role: user.role }, query);
   }
 }
