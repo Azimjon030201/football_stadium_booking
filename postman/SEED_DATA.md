@@ -19,11 +19,28 @@ Ushbu hujjat local development uchun tayyorlangan demo ma'lumotlar va login miso
 
 Seed scripti shu bilan birga:
 
-- 3 ta ACTIVE stadion yaratadi
-- Har bir stadion uchun 2 ta field yaratiladi
+- 10 ta stadion yaratadi: 8 ta ACTIVE, 1 ta PENDING (Sergeli Futzal & Mini, admin tasdiqlash demo uchun), 1 ta DRAFT (Chilonzor Qatortol Arena)
+- Har bir stadionga 2 ta umumiy field (Main Pitch, Training Pitch) va 8 ta stadionga qo'shimcha field yaratiladi (jami 28 field; turlari: INDOOR, OUTDOOR, NATURAL_GRASS, ARTIFICIAL_GRASS, narx 120 000 – 300 000 so'm/soat)
 - Har bir field uchun 7 kunlik ish vaqtlari (working hours) yaratiladi
 - Takroriy seed ishlaganda ma'lumotlarni ortiqcha kiritmaydi
 - Parollar `bcrypt` bilan hash qilinadi
+
+### Seed stadionlari
+
+| Stadion | Egasi | Holati | Qo'shimcha maydon (tur, narx/soat) |
+|---|---|---|---|
+| Tashkent Arena | owner1 | ACTIVE | Indoor Arena (INDOOR, 250 000) |
+| Green Valley Stadium | owner1 | ACTIVE | yo'q |
+| Olympic Mini Pitch | owner2 | ACTIVE | yo'q |
+| Bunyodkor Mini Arena | owner1 | ACTIVE | Bunyodkor Indoor (INDOOR, 220 000) |
+| Yunusobod Sport Arena | owner2 | ACTIVE | Sun’iy o‘t maydoni (ARTIFICIAL_GRASS, 150 000) |
+| Mirzo Ulug‘bek Pitch | owner1 | ACTIVE | Indoor Mini (INDOOR, 200 000) |
+| Mirobod Football Hub | owner2 | ACTIVE | Hub Arena (ARTIFICIAL_GRASS, 300 000) |
+| Yashnobod Olimpik Maydoni | owner1 | ACTIVE | Olimpik Turf (ARTIFICIAL_GRASS, 170 000) |
+| Sergeli Futzal & Mini | owner2 | PENDING | Futzal zali (INDOOR, 180 000) |
+| Chilonzor Qatortol Arena | owner1 | DRAFT | Qatortol Turf (ARTIFICIAL_GRASS, 160 000) |
+
+Umumiy maydonlar: Main Pitch (OUTDOOR, 180 000) va Training Pitch (NATURAL_GRASS, 120 000).
 
 ## 2. Seed yaratish buyruqlari
 
