@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   ForbiddenException,
@@ -25,19 +26,62 @@ export class StadiumsService {
   }
 
   async findAll(query: QueryStadiumsDto, user?: { userId: string; role: string }) {
-    const { page, limit } = query;
-    let where: Prisma.StadiumWhereInput = { deletedAt: null };
+    const { page, limit, search, minPrice, maxPrice, fieldType } = query;
 
+    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
+      throw new BadRequestException({
+        error: 'VALIDATION_ERROR',
+        message: 'minPrice maxPrice dan katta bo‘lmasligi kerak',
+      });
+    }
+
+    // Ko'rinish (visibility) qoidasi o'zgarmagan: filtrlar unga AND bilan qo'shiladi.
+    let visibility: Prisma.StadiumWhereInput;
     if (user?.role === 'ADMIN') {
-      where = { deletedAt: null };
+      visibility = { deletedAt: null };
     } else if (user?.userId) {
-      where = {
+      visibility = {
         deletedAt: null,
         OR: [{ status: StadiumStatus.ACTIVE }, { ownerId: user.userId }],
       };
     } else {
-      where = { deletedAt: null, status: StadiumStatus.ACTIVE };
+      visibility = { deletedAt: null, status: StadiumStatus.ACTIVE };
     }
+
+    const and: Prisma.StadiumWhereInput[] = [visibility];
+
+    const term = search?.trim();
+    if (term) {
+      and.push({
+        OR: [
+          { name: { contains: term, mode: 'insensitive' } },
+          { address: { contains: term, mode: 'insensitive' } },
+        ],
+      });
+    }
+
+    // Narx va tur bitta maydonning o'zida mos kelishi kerak (bitta `some`).
+    if (minPrice !== undefined || maxPrice !== undefined || fieldType) {
+      and.push({
+        fields: {
+          some: {
+            deletedAt: null,
+            isActive: true,
+            ...(fieldType ? { fieldType } : {}),
+            ...(minPrice !== undefined || maxPrice !== undefined
+              ? {
+                  pricePerHour: {
+                    ...(minPrice !== undefined ? { gte: minPrice } : {}),
+                    ...(maxPrice !== undefined ? { lte: maxPrice } : {}),
+                  },
+                }
+              : {}),
+          },
+        },
+      });
+    }
+
+    const where: Prisma.StadiumWhereInput = { AND: and };
 
     const [data, total] = await Promise.all([
       this.prisma.stadium.findMany({

@@ -1,0 +1,268 @@
+diff --git a/src/stadiums/dto/query-stadiums.dto.ts b/src/stadiums/dto/query-stadiums.dto.ts
+index a44cad9..d689892 100644
+--- a/src/stadiums/dto/query-stadiums.dto.ts
++++ b/src/stadiums/dto/query-stadiums.dto.ts
+@@ -1,5 +1,7 @@
++import { ApiPropertyOptional } from '@nestjs/swagger';
++import { FieldType } from '@prisma/client';
+ import { Type } from 'class-transformer';
+-import { IsInt, IsOptional, Max, Min } from 'class-validator';
++import { IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+ 
+ export class QueryStadiumsDto {
+   @IsOptional()
+@@ -14,4 +16,29 @@ export class QueryStadiumsDto {
+   @Min(1)
+   @Max(100)
+   limit: number = 20;
+-}
+\ No newline at end of file
++
++  @ApiPropertyOptional({ description: 'Nom yoki manzil bo‘yicha qidiruv (katta-kichik harf farqsiz)' })
++  @IsOptional()
++  @IsString()
++  @MaxLength(100)
++  search?: string;
++
++  @ApiPropertyOptional({ minimum: 0, description: 'Maydon soatlik narxi shundan kam bo‘lmasin' })
++  @IsOptional()
++  @Type(() => Number)
++  @IsNumber()
++  @Min(0)
++  minPrice?: number;
++
++  @ApiPropertyOptional({ minimum: 0, description: 'Maydon soatlik narxi shundan oshmasin' })
++  @IsOptional()
++  @Type(() => Number)
++  @IsNumber()
++  @Min(0)
++  maxPrice?: number;
++
++  @ApiPropertyOptional({ enum: FieldType, description: 'Maydon turi' })
++  @IsOptional()
++  @IsEnum(FieldType)
++  fieldType?: FieldType;
++}
+diff --git a/src/stadiums/stadiums.controller.ts b/src/stadiums/stadiums.controller.ts
+index 0cfd57f..298d877 100644
+--- a/src/stadiums/stadiums.controller.ts
++++ b/src/stadiums/stadiums.controller.ts
+@@ -72,6 +72,7 @@ export class StadiumsController {
+     summary: "Stadionlar ro'yxatini olish (pagination)",
+   })
+   @ApiOkResponse({ description: 'Stadionlar ro‘yxati muvaffaqiyatli olindi' })
++  @ApiBadRequestResponse({ description: 'Noto‘g‘ri filtr (masalan minPrice > maxPrice yoki noma‘lum fieldType)' })
+   findAll(
+     @Query() query: QueryStadiumsDto,
+     @Req() req: AuthenticatedRequest,
+diff --git a/src/stadiums/stadiums.service.ts b/src/stadiums/stadiums.service.ts
+index fc6be74..f0b0380 100644
+--- a/src/stadiums/stadiums.service.ts
++++ b/src/stadiums/stadiums.service.ts
+@@ -1,4 +1,5 @@
+ import {
++  BadRequestException,
+   Injectable,
+   NotFoundException,
+   ForbiddenException,
+@@ -25,20 +26,63 @@ export class StadiumsService {
+   }
+ 
+   async findAll(query: QueryStadiumsDto, user?: { userId: string; role: string }) {
+-    const { page, limit } = query;
+-    let where: Prisma.StadiumWhereInput = { deletedAt: null };
++    const { page, limit, search, minPrice, maxPrice, fieldType } = query;
+ 
++    if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) {
++      throw new BadRequestException({
++        error: 'VALIDATION_ERROR',
++        message: 'minPrice maxPrice dan katta bo‘lmasligi kerak',
++      });
++    }
++
++    // Ko'rinish (visibility) qoidasi o'zgarmagan: filtrlar unga AND bilan qo'shiladi.
++    let visibility: Prisma.StadiumWhereInput;
+     if (user?.role === 'ADMIN') {
+-      where = { deletedAt: null };
++      visibility = { deletedAt: null };
+     } else if (user?.userId) {
+-      where = {
++      visibility = {
+         deletedAt: null,
+         OR: [{ status: StadiumStatus.ACTIVE }, { ownerId: user.userId }],
+       };
+     } else {
+-      where = { deletedAt: null, status: StadiumStatus.ACTIVE };
++      visibility = { deletedAt: null, status: StadiumStatus.ACTIVE };
++    }
++
++    const and: Prisma.StadiumWhereInput[] = [visibility];
++
++    const term = search?.trim();
++    if (term) {
++      and.push({
++        OR: [
++          { name: { contains: term, mode: 'insensitive' } },
++          { address: { contains: term, mode: 'insensitive' } },
++        ],
++      });
++    }
++
++    // Narx va tur bitta maydonning o'zida mos kelishi kerak (bitta `some`).
++    if (minPrice !== undefined || maxPrice !== undefined || fieldType) {
++      and.push({
++        fields: {
++          some: {
++            deletedAt: null,
++            isActive: true,
++            ...(fieldType ? { fieldType } : {}),
++            ...(minPrice !== undefined || maxPrice !== undefined
++              ? {
++                  pricePerHour: {
++                    ...(minPrice !== undefined ? { gte: minPrice } : {}),
++                    ...(maxPrice !== undefined ? { lte: maxPrice } : {}),
++                  },
++                }
++              : {}),
++          },
++        },
++      });
+     }
+ 
++    const where: Prisma.StadiumWhereInput = { AND: and };
++
+     const [data, total] = await Promise.all([
+       this.prisma.stadium.findMany({
+         where,
+diff --git a/test/stadium-search.e2e-spec.ts b/test/stadium-search.e2e-spec.ts
+new file mode 100644
+index 0000000..3fc3e97
+--- /dev/null
++++ b/test/stadium-search.e2e-spec.ts
+@@ -0,0 +1,126 @@
++import { randomUUID } from 'crypto';
++import { createE2eApp, E2eCtx, registerAndLogin, TestUser } from './helpers/e2e';
++
++// Eslatma: bu test seed'ga bog'liq emas. O'zining 4 ta stadionini yaratadi va
++// har so'rovda `search=<TOKEN>` bilan faqat o'zinikini ko'radi.
++describe('Stadium search & filters (e2e)', () => {
++  let ctx: E2eCtx;
++  let owner: TestUser;
++  const TOKEN = `Srch${randomUUID().slice(0, 8)}`;
++  const names = {
++    A: `Alpha Arena ${TOKEN}`, // ACTIVE:  INDOOR 250000
++    B: `Beta Pitch ${TOKEN}`, //  ACTIVE:  ARTIFICIAL_GRASS 150000 + INDOOR 400000
++    C: `Gamma Arena ${TOKEN}`, // DRAFT:   INDOOR 250000 (mehmonga ko'rinmaydi)
++    D: `Delta Arena ${TOKEN}`, // ACTIVE:  OUTDOOR 100000
++  };
++
++  const mkStadium = (name: string, status: 'ACTIVE' | 'DRAFT', fields: Array<[string, number]>) =>
++    ctx.prisma.stadium.create({
++      data: {
++        ownerId: owner.id,
++        name,
++        address: 'Search street 1, Toshkent',
++        latitude: 41.3,
++        longitude: 69.2,
++        phone: '+998901234567',
++        status,
++        fields: {
++          create: fields.map(([fieldType, price], i) => ({
++            name: `F${i}`,
++            fieldType: fieldType as any,
++            capacity: 10,
++            pricePerHour: price,
++            isActive: true,
++          })),
++        },
++      },
++    });
++
++  const search = async (qs: string, token?: string) => {
++    const req = ctx.http.get(`/api/stadiums?search=${TOKEN}${qs}`);
++    return token ? req.set('Authorization', `Bearer ${token}`) : req;
++  };
++  const namesOf = (res: any): string[] => res.body.data.map((s: any) => s.name).sort();
++
++  beforeAll(async () => {
++    ctx = await createE2eApp();
++    owner = await registerAndLogin(ctx.http, 'srch-owner');
++    await ctx.prisma.user.update({ where: { id: owner.id }, data: { role: 'OWNER', isOwnerVerified: true } });
++    const relogin = await ctx.http.post('/api/auth/login').send({ email: owner.email, password: 'Abcdef12' });
++    owner.token = relogin.body.accessToken; // rol tokenga login paytida yoziladi
++
++    await mkStadium(names.A, 'ACTIVE', [['INDOOR', 250000]]);
++    await mkStadium(names.B, 'ACTIVE', [['ARTIFICIAL_GRASS', 150000], ['INDOOR', 400000]]);
++    await mkStadium(names.C, 'DRAFT', [['INDOOR', 250000]]);
++    await mkStadium(names.D, 'ACTIVE', [['OUTDOOR', 100000]]);
++  });
++
++  afterAll(async () => {
++    try {
++      await ctx.prisma.stadium.deleteMany({ where: { name: { contains: TOKEN } } });
++      await ctx.prisma.user.deleteMany({ where: { id: owner.id } });
++    } catch (e) {
++      console.warn('cleanup warning:', (e as Error).message);
++    }
++    await ctx.app.close();
++  });
++
++  it('search: katta-kichik harf farqsiz; mehmon faqat ACTIVE ko\'radi (DRAFT yo\'q)', async () => {
++    const res = await ctx.http.get(`/api/stadiums?search=${TOKEN.toUpperCase()}`);
++    expect(res.status).toBe(200);
++    expect(namesOf(res)).toEqual([names.A, names.B, names.D].sort());
++    expect(res.body.meta.total).toBe(3);
++  });
++
++  it('search: manzil bo\'yicha ham topadi', async () => {
++    const res = await ctx.http.get(`/api/stadiums?search=${encodeURIComponent('Search street')}`);
++    expect(res.status).toBe(200);
++    expect(namesOf(res)).toEqual(expect.arrayContaining([names.A, names.B, names.D]));
++  });
++
++  it('fieldType=INDOOR: INDOOR maydoni bor stadionlar (A, B)', async () => {
++    const res = await search('&fieldType=INDOOR');
++    expect(namesOf(res)).toEqual([names.A, names.B].sort());
++  });
++
++  it('minPrice/maxPrice: faqat oraliqdagi narxli maydoni bor stadionlar', async () => {
++    const res = await search('&minPrice=200000&maxPrice=300000');
++    expect(namesOf(res)).toEqual([names.A]);
++  });
++
++  it('turi va narx BIR maydonda mos kelishi kerak (B ning INDOOR i 400000, arzoni esa o\'t)', async () => {
++    const res = await search('&fieldType=INDOOR&maxPrice=300000');
++    expect(namesOf(res)).toEqual([names.A]);
++  });
++
++  it('hammasi birga (AND): search + fieldType + minPrice', async () => {
++    const res = await ctx.http.get(`/api/stadiums?search=arena%20${TOKEN}&fieldType=INDOOR&minPrice=200000`);
++    expect(res.status).toBe(200);
++    expect(namesOf(res)).toEqual([names.A]);
++  });
++
++  it('egasi o\'z DRAFT stadionini ko\'radi, mehmon ko\'rmaydi', async () => {
++    const asOwner = await search('', owner.token);
++    expect(namesOf(asOwner)).toContain(names.C);
++    const asGuest = await search('');
++    expect(namesOf(asGuest)).not.toContain(names.C);
++  });
++
++  it('pagination: meta.total filtrlangan songa teng', async () => {
++    const res = await search('&page=1&limit=2');
++    expect(res.status).toBe(200);
++    expect(res.body.data).toHaveLength(2);
++    expect(res.body.meta).toMatchObject({ page: 1, limit: 2, total: 3, totalPages: 2 });
++  });
++
++  it.each([
++    ['minPrice > maxPrice', '&minPrice=300&maxPrice=100'],
++    ['noma\'lum fieldType', '&fieldType=NOTHING'],
++    ['manfiy minPrice', '&minPrice=-5'],
++    ['son emas minPrice', '&minPrice=abc'],
++    ['limit > 100', '&limit=101'],
++  ])('%s -> 400', async (_title, qs) => {
++    const res = await search(qs);
++    expect(res.status).toBe(400);
++  });
++});

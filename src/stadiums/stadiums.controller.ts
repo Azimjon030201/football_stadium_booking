@@ -72,6 +72,7 @@ export class StadiumsController {
     summary: "Stadionlar ro'yxatini olish (pagination)",
   })
   @ApiOkResponse({ description: 'Stadionlar ro‘yxati muvaffaqiyatli olindi' })
+  @ApiBadRequestResponse({ description: 'Noto‘g‘ri filtr (masalan minPrice > maxPrice yoki noma‘lum fieldType)' })
   findAll(
     @Query() query: QueryStadiumsDto,
     @Req() req: AuthenticatedRequest,
