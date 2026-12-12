@@ -103,7 +103,6 @@ describe('Booking Conflict (concurrent)', () => {
       phone: `+99890${Math.floor(1000000 + Math.random() * 9000000)}`,
     });
 
-    console.log('USER A RESPONSE BODY:', userA.body)
 
     expect(userA.status).toBe(201);
     expect(userB.status).toBe(201);

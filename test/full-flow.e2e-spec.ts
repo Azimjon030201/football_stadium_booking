@@ -36,19 +36,21 @@ describe('Full user flow (e2e)', () => {
   };
 
   beforeAll(async () => {
-    process.env.NODE_ENV = 'test';
+  process.env.NODE_ENV = 'test';
+  process.env.PAYMENT_WEBHOOK_SECRET =
+    process.env.PAYMENT_WEBHOOK_SECRET || 'dev-test-secret';
 
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+  const moduleRef = await Test.createTestingModule({
+    imports: [AppModule],
+  }).compile();
 
-    app = moduleRef.createNestApplication();
-    configureApp(app);
-    await app.init();
+  app = moduleRef.createNestApplication({ rawBody: true });
+  configureApp(app);
+  await app.init();
 
-    prisma = app.get(PrismaService);
-    http = agent(app.getHttpServer());
-  });
+  prisma = app.get(PrismaService);
+  http = agent(app.getHttpServer());
+});
 
   afterAll(async () => {
     await app.close();
