@@ -1,0 +1,1169 @@
+diff --git a/src/payments/dto/duplicate-webhook.e2e-spec.ts b/src/payments/dto/duplicate-webhook.e2e-spec.ts
+deleted file mode 100644
+index af891c8..0000000
+--- a/src/payments/dto/duplicate-webhook.e2e-spec.ts
++++ /dev/null
+@@ -1,343 +0,0 @@
+-import { INestApplication, ValidationPipe } from '@nestjs/common';
+-import { Test } from '@nestjs/testing';
+-import { createHmac, randomUUID } from 'crypto';
+-import { agent } from 'supertest';
+-import { AppModule } from 'src/app.module';
+-import { PrismaService } from 'src/prisma/prisma.service';
+-import request = require('supertest');
+-/** 
+-import { INestApplication, ValidationPipe } from '@nestjs/common';
+-import { Test } from '@nestjs/testing';
+-import { createHmac, randomUUID } from 'crypto';
+-import request = require('supertest');
+-import { AppModule } from '../src/app.module';
+-import { PrismaService } from '../src/prisma/prisma.service';
+-let http: ReturnType<typeof agent>;
+-/**
+- * Duplicate Webhook Test (TZ: BR-PAY-2, 15.4, 44.4 №4)
+- * Bir xil idempotencyKey bilan kelgan ikkinchi webhook bazada HECH QANDAY o'zgarish yaratmasligi kerak.
+- */
+-describe('Duplicate Webhook Test (e2e)', () => {
+-  let app: INestApplication;
+-  let prisma: PrismaService;
+-  let http: ReturnType<typeof request>;
+-  let fieldId: string;
+-
+-  // --- main.ts dagi sozlamalar bilan bir xil bo'lishi kerak (kerak bo'lsa moslang) ---
+-  const configureApp = (a: INestApplication) => {
+-    a.setGlobalPrefix('api/v1');
+-    a.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+-  };
+-
+-  // Webhook HMAC bilan himoyalangan bo'lsa: WEBHOOK_SECRET env va header nomini moslang
+-  const sign = (body: unknown) => {
+-    const secret = process.env.WEBHOOK_SECRET;
+-    return secret
+-      ? { 'x-signature': createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex') }
+-      : {};
+-  };
+-
+-  const sendWebhook = (provider: string, body: Record<string, unknown>) =>
+-    http.post(`/api/v1/payments/webhook/${provider}`).set(sign(body)).send(body);
+-
+-  /** Yangi user + PENDING booking + initiate qilingan Payment tayyorlaydi */
+-  async function preparePayment() {
+-    const email = `dup-${randomUUID()}@example.com`;
+-    const password = 'Str0ng!Pass';
+-
+-    const reg = await http
+-      .post('/api/v1/auth/register')
+-      .send({ email, password, firstName: 'Test', lastName: 'User' })
+-      .expect(201);
+-    const token: string = reg.body.accessToken;
+-    const userId: string = reg.body.user.id;
+-
+-    // Tasodifiy kelajak slot (testlar bir-biriga to'qnashmasligi uchun)
+-    const day = new Date(Date.now() + (2 + Math.floor(Math.random() * 300)) * 86400000)
+-      .toISOString()
+-      .slice(0, 10);
+-    const hour = 8 + Math.floor(Math.random() * 13);
+-    const p = (n: number) => String(n).padStart(2, '0');
+-
+-    const booking = await http
+-      .post('/api/v1/bookings')
+-      .set('Authorization', `Bearer ${token}`)
+-      .send({
+-        fieldId,
+-        startTime: `${day}T${p(hour)}:00:00+05:00`,
+-        endTime: `${day}T${p(hour + 1)}:00:00+05:00`,
+-      })
+-      .expect(201);
+-    expect(booking.body.status).toBe('PENDING');
+-
+-    const init = await http
+-      .post('/api/v1/payments/initiate')
+-      .set('Authorization', `Bearer ${token}`)
+-      .send({ bookingId: booking.body.id });
+-    expect([200, 201]).toContain(init.status);
+-
+-    // Webhook uchun haqiqiy qiymatlarni bazadan olamiz (initiate shakliga bog'liq bo'lmaslik uchun)
+-    const payment = await prisma.payment.findUniqueOrThrow({ where: { bookingId: booking.body.id } });
+-
+-    return {
+-      token,
+-      userId,
+-      bookingId: booking.body.id as string,
+-      paymentId: payment.id,
+-      webhookBody: {
+-        transactionId: payment.transactionId ?? `mock-tx-${randomUUID()}`,
+-        bookingId: booking.body.id,
+-        status: 'SUCCESS',
+-        amount: Number(payment.amount),
+-        idempotencyKey: payment.idempotencyKey,
+-      } as Record<string, unknown>,
+-
+-    };http = agent(app.getHttpServer());
+-  }
+-
+-  beforeAll(async () => {
+-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+-    app = moduleRef.createNestApplication();
+-    configureApp(app);
+-    await app.init();
+-    prisma = app.get(PrismaService);
+-    http = request(app.getHttpServer());
+-
+-    // Test uchun ACTIVE stadion + Field + har kuni 08:00-23:00 ish vaqti
+-    const owner = await prisma.user.create({
+-      data: { email: `owner-${randomUUID()}@example.com`, passwordHash: 'not-used', firstName: 'Owner', lastName: 'Test', role: 'OWNER', isOwnerVerified: true },
+-    });
+-    const stadium = await prisma.stadium.create({
+-      data: { ownerId: owner.id, name: 'Dup Webhook Arena', address: 'Test', latitude: 41.29, longitude: 69.24, phone: '+998712345678', status: 'ACTIVE' },
+-    });
+-    const field = await prisma.field.create({
+-      data: {
+-        stadiumId: stadium.id, name: 'Field 1', fieldType: 'ARTIFICIAL_GRASS', capacity: 10, pricePerHour: 150000,
+-        workingHours: {
+-          create: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ dayOfWeek: d, openTime: '08:00', closeTime: '23:00' })),
+-        },
+-      },
+-    });
+-    fieldId = field.id;
+-  });
+-
+-  afterAll(async () => {
+-    await app.close();
+-  });
+-
+-  it('bir xil idempotencyKey bilan ikkinchi webhook hech narsani o\'zgartirmaydi', async () => {
+-    const { token, userId, bookingId, paymentId, webhookBody } = await preparePayment();
+-
+-    // 1) Webhook #1 — SUCCESS
+-    const first = await sendWebhook('mock', webhookBody);
+-    expect(first.status).toBe(200);
+-    expect(first.body).toEqual({ received: true });
+-
+-    // Snapshot: webhook #1 dan keyingi holat
+-    const paymentBefore = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const bookingBefore = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifBefore = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-
+-    expect(paymentBefore.status).toBe('SUCCESS');
+-    expect(bookingBefore.status).toBe('CONFIRMED');
+-    expect(notifBefore).toBe(1);
+-
+-    // 2) Webhook #2 — AYNAN SHU so'rov (duplicate)
+-    const second = await sendWebhook('mock', webhookBody);
+-    expect(second.status).toBe(200); // xato emas, idempotent javob
+-    expect(second.body).toEqual({ received: true });
+-
+-    // 3) Bazada hech qanday qo'shimcha o'zgarish yo'q
+-    const paymentAfter = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const bookingAfter = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifAfter = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-    const paymentRows = await prisma.payment.count({ where: { bookingId } });
+-
+-    expect(paymentAfter).toEqual(paymentBefore); // updatedAt ham o'zgarmagan (DB yozuvi bo'lmagan)
+-    expect(bookingAfter).toEqual(bookingBefore); // Booking qayta CONFIRMED qilinmagan
+-    expect(notifAfter).toBe(notifBefore); // takroriy notification yo'q
+-    expect(paymentRows).toBe(1); // yangi Payment yaratilmagan
+-
+-    // 4) API orqali ham tasdiqlash (GET /payments/:id)
+-    const apiPayment = await http.get(`/api/v1/payments/${paymentId}`).set('Authorization', `Bearer ${token}`).expect(200);
+-    expect(apiPayment.body.status).toBe('SUCCESS');
+-  });
+-
+-  it('bir vaqtning o\'zida kelgan ikkita bir xil webhook ham faqat bir marta qayta ishlanadi', async () => {
+-    const { userId, bookingId, paymentId, webhookBody } = await preparePayment();
+-
+-    const [a, b] = await Promise.all([sendWebhook('mock', webhookBody), sendWebhook('mock', webhookBody)]);
+-    expect(a.status).toBe(200);
+-    expect(b.status).toBe(200);
+-
+-    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const booking = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifs = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-
+-    expect(payment.status).toBe('SUCCESS');
+-    expect(booking.status).toBe('CONFIRMED');
+-    expect(notifs).toBe(1);
+-  });
+-}); // Bir xil idempotencyKey bilan kelgan ikkinchi webhook bazada HECH QANDAY o'zgarish yaratmasligi kerak.
+- 
+-describe('Duplicate Webhook Test (e2e)', () => {
+-  let app: INestApplication;
+-  let prisma: PrismaService;
+-  let http: ReturnType<typeof request>;
+-  let fieldId: string;
+-
+-  // --- main.ts dagi sozlamalar bilan bir xil bo'lishi kerak (kerak bo'lsa moslang) ---
+-  const configureApp = (a: INestApplication) => {
+-    a.setGlobalPrefix('api/v1');
+-    a.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+-  };
+-
+-  // Webhook HMAC bilan himoyalangan bo'lsa: WEBHOOK_SECRET env va header nomini moslang
+-  const sign = (body: unknown) => {
+-    const secret = process.env.WEBHOOK_SECRET;
+-    return secret
+-      ? { 'x-signature': createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex') }
+-      : {};
+-  };
+-
+-  const sendWebhook = (provider: string, body: Record<string, unknown>) =>
+-    http.post(`/api/v1/payments/webhook/${provider}`).set(sign(body)).send(body);
+-
+-  /** Yangi user + PENDING booking + initiate qilingan Payment tayyorlaydi */
+-  async function preparePayment() {
+-    const email = `dup-${randomUUID()}@example.com`;
+-    const password = 'Str0ng!Pass';
+-
+-    const reg = await http
+-      .post('/api/v1/auth/register')
+-      .send({ email, password, firstName: 'Test', lastName: 'User' })
+-      .expect(201);
+-    const token: string = reg.body.accessToken;
+-    const userId: string = reg.body.user.id;
+-
+-    // Tasodifiy kelajak slot (testlar bir-biriga to'qnashmasligi uchun)
+-    const day = new Date(Date.now() + (2 + Math.floor(Math.random() * 300)) * 86400000)
+-      .toISOString()
+-      .slice(0, 10);
+-    const hour = 8 + Math.floor(Math.random() * 13);
+-    const p = (n: number) => String(n).padStart(2, '0');
+-
+-    const booking = await http
+-      .post('/api/v1/bookings')
+-      .set('Authorization', `Bearer ${token}`)
+-      .send({
+-        fieldId,
+-        startTime: `${day}T${p(hour)}:00:00+05:00`,
+-        endTime: `${day}T${p(hour + 1)}:00:00+05:00`,
+-      })
+-      .expect(201);
+-    expect(booking.body.status).toBe('PENDING');
+-
+-    const init = await http
+-      .post('/api/v1/payments/initiate')
+-      .set('Authorization', `Bearer ${token}`)
+-      .send({ bookingId: booking.body.id });
+-    expect([200, 201]).toContain(init.status);
+-
+-    // Webhook uchun haqiqiy qiymatlarni bazadan olamiz (initiate shakliga bog'liq bo'lmaslik uchun)
+-    const payment = await prisma.payment.findUniqueOrThrow({ where: { bookingId: booking.body.id } });
+-
+-    return {
+-      token,
+-      userId,
+-      bookingId: booking.body.id as string,
+-      paymentId: payment.id,
+-      webhookBody: {
+-        transactionId: payment.transactionId ?? `mock-tx-${randomUUID()}`,
+-        bookingId: booking.body.id,
+-        status: 'SUCCESS',
+-        amount: Number(payment.amount),
+-        idempotencyKey: payment.idempotencyKey,
+-      } as Record<string, unknown>,
+-    };
+-  }
+-
+-  beforeAll(async () => {
+-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+-    app = moduleRef.createNestApplication();
+-    configureApp(app);
+-    await app.init();
+-    prisma = app.get(PrismaService);
+-    http = request(app.getHttpServer());
+-
+-    // Test uchun ACTIVE stadion + Field + har kuni 08:00-23:00 ish vaqti
+-    const owner = await prisma.user.create({
+-      data: { email: `owner-${randomUUID()}@example.com`, passwordHash: 'not-used', firstName: 'Owner', lastName: 'Test', role: 'OWNER', isOwnerVerified: true },
+-    });
+-    const stadium = await prisma.stadium.create({
+-      data: { ownerId: owner.id, name: 'Dup Webhook Arena', address: 'Test', latitude: 41.29, longitude: 69.24, phone: '+998712345678', status: 'ACTIVE' },
+-    });
+-    const field = await prisma.field.create({
+-      data: {
+-        stadiumId: stadium.id, name: 'Field 1', fieldType: 'ARTIFICIAL_GRASS', capacity: 10, pricePerHour: 150000,
+-        workingHours: {
+-          create: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ dayOfWeek: d, openTime: '08:00', closeTime: '23:00' })),
+-        },
+-      },
+-    });
+-    fieldId = field.id;
+-  });
+-
+-  afterAll(async () => {
+-    await app.close();
+-  });
+-
+-  it('bir xil idempotencyKey bilan ikkinchi webhook hech narsani o\'zgartirmaydi', async () => {
+-    const { token, userId, bookingId, paymentId, webhookBody } = await preparePayment();
+-
+-    // 1) Webhook #1 — SUCCESS
+-    const first = await sendWebhook('mock', webhookBody);
+-    expect(first.status).toBe(200);
+-    expect(first.body).toEqual({ received: true });
+-
+-    // Snapshot: webhook #1 dan keyingi holat
+-    const paymentBefore = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const bookingBefore = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifBefore = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-
+-    expect(paymentBefore.status).toBe('SUCCESS');
+-    expect(bookingBefore.status).toBe('CONFIRMED');
+-    expect(notifBefore).toBe(1);
+-
+-    // 2) Webhook #2 — AYNAN SHU so'rov (duplicate)
+-    const second = await sendWebhook('mock', webhookBody);
+-    expect(second.status).toBe(200); // xato emas, idempotent javob
+-    expect(second.body).toEqual({ received: true });
+-
+-    // 3) Bazada hech qanday qo'shimcha o'zgarish yo'q
+-    const paymentAfter = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const bookingAfter = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifAfter = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-    const paymentRows = await prisma.payment.count({ where: { bookingId } });
+-
+-    expect(paymentAfter).toEqual(paymentBefore); // updatedAt ham o'zgarmagan (DB yozuvi bo'lmagan)
+-    expect(bookingAfter).toEqual(bookingBefore); // Booking qayta CONFIRMED qilinmagan
+-    expect(notifAfter).toBe(notifBefore); // takroriy notification yo'q
+-    expect(paymentRows).toBe(1); // yangi Payment yaratilmagan
+-
+-    // 4) API orqali ham tasdiqlash (GET /payments/:id)
+-    const apiPayment = await http.get(`/api/v1/payments/${paymentId}`).set('Authorization', `Bearer ${token}`).expect(200);
+-    expect(apiPayment.body.status).toBe('SUCCESS');
+-  });
+-
+-  it('bir vaqtning o\'zida kelgan ikkita bir xil webhook ham faqat bir marta qayta ishlanadi', async () => {
+-    const { userId, bookingId, paymentId, webhookBody } = await preparePayment();
+-
+-    const [a, b] = await Promise.all([sendWebhook('mock', webhookBody), sendWebhook('mock', webhookBody)]);
+-    expect(a.status).toBe(200);
+-    expect(b.status).toBe(200);
+-
+-    const payment = await prisma.payment.findUniqueOrThrow({ where: { id: paymentId } });
+-    const booking = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-    const notifs = await prisma.notification.count({ where: { userId, type: 'BOOKING_CONFIRMED' } });
+-
+-    expect(payment.status).toBe('SUCCESS');
+-    expect(booking.status).toBe('CONFIRMED');
+-    expect(notifs).toBe(1);
+-  });
+-});
+diff --git a/src/payments/payment-failure.e2e-spec.ts b/src/payments/payment-failure.e2e-spec.ts
+deleted file mode 100644
+index 4215619..0000000
+--- a/src/payments/payment-failure.e2e-spec.ts
++++ /dev/null
+@@ -1,156 +0,0 @@
+-import { INestApplication } from '@nestjs/common';
+-import { Test } from '@nestjs/testing';
+-import request from 'supertest';
+-import { randomUUID } from 'crypto';
+-import { AppModule } from '../app.module';
+-import { PrismaService } from '../prisma/prisma.service';
+-// CRON job'ning haqiqiy yo'liga moslang va AppModule'da provider sifatida ro'yxatdan o'tgan bo'lsin:
+-import { ExpireUnpaidBookingsJob } from './expire-unpaid-bookings.job';
+-
+-describe('Payment FAILED flow (e2e)', () => {
+-  let app: INestApplication;
+-  let prisma: PrismaService;
+-  let token: string;
+-  let userId: string;
+-
+-  // ── helper'lar ──────────────────────────────────────────────
+-  async function registerAndLogin() {
+-    const res = await request(app.getHttpServer())
+-      .post('/auth/register')
+-      .send({
+-        email: `pay-${randomUUID()}@test.uz`,
+-        password: 'Str0ng!Pass',
+-        firstName: 'Test',
+-        lastName: 'User',
+-      })
+-      .expect(201);
+-    return { token: res.body.accessToken as string, userId: res.body.user.id as string };
+-  }
+-
+-  // Bazaga to'g'ridan-to'g'ri yozadi: owner -> ACTIVE stadium -> field -> PENDING booking
+-  async function createPendingBooking() {
+-    const owner = await prisma.user.create({
+-      data: {
+-        email: `owner-${randomUUID()}@test.uz`,
+-        passwordHash: 'x',
+-        firstName: 'Own',
+-        lastName: 'Er',
+-        role: 'OWNER',
+-      },
+-    });
+-    const stadium = await prisma.stadium.create({
+-      data: {
+-        ownerId: owner.id, name: 'Test Arena', address: 'Tashkent',
+-        latitude: 41.3, longitude: 69.2, phone: '+998712345678', status: 'ACTIVE',
+-      },
+-    });
+-    const field = await prisma.field.create({
+-      data: {
+-        stadiumId: stadium.id, name: 'Field 1', fieldType: 'ARTIFICIAL_GRASS',
+-        capacity: 10, pricePerHour: 150000,
+-      },
+-    });
+-    const start = new Date(Date.now() + 24 * 3600_000);
+-    start.setMinutes(0, 0, 0);
+-    return prisma.booking.create({
+-      data: {
+-        userId, fieldId: field.id, startTime: start,
+-        endTime: new Date(start.getTime() + 3600_000),
+-        duration: 60, price: 150000, status: 'PENDING',
+-      },
+-    });
+-  }
+-
+-  const initiate = (bookingId: string) =>
+-    request(app.getHttpServer())
+-      .post('/payments/initiate')
+-      .set('Authorization', `Bearer ${token}`)
+-      .send({ bookingId });
+-
+-  const webhook = (p: any, status: 'SUCCESS' | 'FAILED') =>
+-    request(app.getHttpServer())
+-      .post('/payments/webhook/mock')
+-      .send({
+-        transactionId: p.transactionId,
+-        bookingId: p.bookingId,
+-        idempotencyKey: p.idempotencyKey,
+-        status,
+-        amount: Number(p.amount),
+-      });
+-
+-  const bookingStatus = async (id: string) =>
+-    (await prisma.booking.findUnique({ where: { id } }))!.status;
+-  const paymentStatus = async (id: string) =>
+-    (await prisma.payment.findUnique({ where: { id } }))!.status;
+-
+-  // ── setup ───────────────────────────────────────────────────
+-  beforeAll(async () => {
+-    process.env.PAYMENT_WEBHOOK_SKIP_SIGNATURE = 'true';
+-    const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+-    app = mod.createNestApplication({ rawBody: true });
+-    await app.init();
+-    prisma = app.get(PrismaService);
+-    ({ token, userId } = await registerAndLogin()); // throttler: faqat 1 marta register
+-  });
+-  afterAll(() => app.close());
+-
+-  // ── testlar ─────────────────────────────────────────────────
+-  it("FAILED -> Payment=FAILED, Booking=PENDING, qayta urinish SUCCESS bo'ladi", async () => {
+-    const booking = await createPendingBooking();
+-
+-    const first = (await initiate(booking.id).expect(201)).body;
+-    expect(first.status).toBe('PENDING');
+-    expect(await bookingStatus(booking.id)).toBe('PAYMENT_PENDING');
+-
+-    await webhook(first, 'FAILED').expect(200);
+-    expect(await paymentStatus(first.id)).toBe('FAILED');
+-    expect(await bookingStatus(booking.id)).toBe('PENDING'); // osilib qolmadi
+-
+-    // Idempotency: xuddi shu FAILED qayta keladi — holat o'zgarmaydi
+-    await webhook(first, 'FAILED').expect(200);
+-    expect(await paymentStatus(first.id)).toBe('FAILED');
+-    expect(await bookingStatus(booking.id)).toBe('PENDING');
+-
+-    // Qayta urinish: xuddi shu Payment qatori, yangi kalit
+-    const second = (await initiate(booking.id).expect(201)).body;
+-    expect(second.id).toBe(first.id);
+-    expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+-    expect(await bookingStatus(booking.id)).toBe('PAYMENT_PENDING');
+-
+-    // Eski urinishning kechikkan FAILED webhooki yangi urinishni buzmaydi
+-    await webhook(first, 'FAILED').expect(200);
+-    expect(await paymentStatus(second.id)).toBe('PENDING');
+-
+-    await webhook(second, 'SUCCESS').expect(200);
+-    expect(await paymentStatus(second.id)).toBe('SUCCESS');
+-    expect(await bookingStatus(booking.id)).toBe('CONFIRMED');
+-  });
+-
+-  it('FAILED notification yaratiladi', async () => {
+-    const booking = await createPendingBooking();
+-    const p = (await initiate(booking.id).expect(201)).body;
+-    await webhook(p, 'FAILED').expect(200);
+-
+-    const n = await prisma.notification.findFirst({
+-      where: { userId, type: 'PAYMENT_FAILED' },
+-      orderBy: { createdAt: 'desc' },
+-    });
+-    expect(n).not.toBeNull();
+-  });
+-
+-  it("muddat o'tgach: FAILED -> CRON Booking'ni EXPIRED qiladi, qayta to'lab bo'lmaydi", async () => {
+-    const booking = await createPendingBooking();
+-    const p = (await initiate(booking.id).expect(201)).body;
+-    await webhook(p, 'FAILED').expect(200);
+-    expect(await bookingStatus(booking.id)).toBe('PENDING');
+-
+-    await prisma.booking.update({
+-      where: { id: booking.id },
+-      data: { createdAt: new Date(Date.now() - 16 * 60_000) },
+-    });
+-    await app.get(ExpireUnpaidBookingsJob).run();
+-
+-    expect(await bookingStatus(booking.id)).toBe('EXPIRED');
+-    await initiate(booking.id).expect(400); // BOOKING_INVALID_STATE
+-  });
+-});
+\ No newline at end of file
+diff --git a/src/payments/payment-flow.e2e-spec.ts b/src/payments/payment-flow.e2e-spec.ts
+deleted file mode 100644
+index 4db63c1..0000000
+--- a/src/payments/payment-flow.e2e-spec.ts
++++ /dev/null
+@@ -1,148 +0,0 @@
+-import { INestApplication, ValidationPipe } from '@nestjs/common';
+-import { Test } from '@nestjs/testing';
+-import { createHmac, randomUUID } from 'crypto';
+-import { agent } from 'supertest';
+-import { AppModule } from 'src/app.module';
+-import { PrismaService } from 'src/prisma/prisma.service';
+-
+-/**
+- * To'liq to'lov oqimi (E2E):
+- * Booking (PENDING) -> /payments/initiate -> /payments/webhook/mock (SUCCESS) -> Booking = CONFIRMED
+- * Zanjir 2 marta, har safar yangi user + yangi booking + yangi payment bilan (eski ma'lumot ishlatilmaydi).
+- */
+-describe('Full payment flow (e2e)', () => {
+-  let app: INestApplication;
+-  let prisma: PrismaService;
+-  let http: ReturnType<typeof agent>;
+-  let fieldId: string;
+-
+-  const finished: { bookingId: string; paymentId: string }[] = [];
+-
+-  // main.ts dagi sozlamalar bilan bir xil bo'lishi kerak (kerak bo'lsa moslang)
+-  const configureApp = (a: INestApplication) => {
+-    a.setGlobalPrefix('api/v1');
+-    a.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+-  };
+-
+-  // Webhook HMAC bilan himoyalangan bo'lsa: WEBHOOK_SECRET env va header nomini moslang
+-  const sign = (body: unknown) => {
+-    const secret = process.env.WEBHOOK_SECRET;
+-    return secret
+-      ? { 'x-signature': createHmac('sha256', secret).update(JSON.stringify(body)).digest('hex') }
+-      : {};
+-  };
+-
+-  const pad = (n: number) => String(n).padStart(2, '0');
+-
+-  beforeAll(async () => {
+-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+-    app = moduleRef.createNestApplication();
+-    configureApp(app);
+-    await app.init();
+-    prisma = app.get(PrismaService);
+-    http = agent(app.getHttpServer());
+-
+-    // Test uchun ACTIVE stadion + Field + har kuni 08:00-23:00 ish vaqti
+-    const owner = await prisma.user.create({
+-      data: { email: `owner-${randomUUID()}@example.com`, passwordHash: 'not-used', firstName: 'Owner', lastName: 'Test', role: 'OWNER', isOwnerVerified: true },
+-    });
+-    const stadium = await prisma.stadium.create({
+-      data: { ownerId: owner.id, name: 'Payment Flow Arena', address: 'Test', latitude: 41.29, longitude: 69.24, phone: '+998712345678', status: 'ACTIVE' },
+-    });
+-    const field = await prisma.field.create({
+-      data: {
+-        stadiumId: stadium.id, name: 'Field 1', fieldType: 'ARTIFICIAL_GRASS', capacity: 10, pricePerHour: 150000,
+-        workingHours: {
+-          create: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ dayOfWeek: d, openTime: '08:00', closeTime: '23:00' })),
+-        },
+-      },
+-    });
+-    fieldId = field.id;
+-  });
+-
+-  afterAll(async () => {
+-    await app.close();
+-  });
+-
+-  [1, 2].forEach((run) => {
+-    it(`oqim #${run}: yangi booking -> initiate -> webhook SUCCESS -> CONFIRMED`, async () => {
+-      // 0) Toza user (har run uchun yangi)
+-      const reg = await http
+-        .post('/api/v1/auth/register')
+-        .send({ email: `flow-${run}-${randomUUID()}@example.com`, password: 'Str0ng!Pass', firstName: 'Flow', lastName: 'Tester' })
+-        .expect(201);
+-      const token: string = reg.body.accessToken;
+-      const auth = { Authorization: `Bearer ${token}` };
+-
+-      // 1) Booking yaratish (kelajakdagi tasodifiy slot, har run uchun boshqacha)
+-      const day = new Date(Date.now() + (10 + run * 3 + Math.floor(Math.random() * 200)) * 86400000)
+-        .toISOString()
+-        .slice(0, 10);
+-      const hour = 8 + Math.floor(Math.random() * 13); // 08..20
+-      const bookingRes = await http
+-        .post('/api/v1/bookings')
+-        .set(auth)
+-        .send({
+-          fieldId,
+-          startTime: `${day}T${pad(hour)}:00:00+05:00`,
+-          endTime: `${day}T${pad(hour + 1)}:00:00+05:00`,
+-        })
+-        .expect(201);
+-
+-      const bookingId: string = bookingRes.body.id;
+-      expect(bookingRes.body.status).toBe('PENDING');
+-      expect(Number(bookingRes.body.price)).toBe(150000); // backend hisoblagan narx (BR-PRICE-1)
+-
+-      // 2) To'lovni boshlash
+-      const init = await http.post('/api/v1/payments/initiate').set(auth).send({ bookingId });
+-      expect([200, 201]).toContain(init.status);
+-
+-      const payment = await prisma.payment.findUniqueOrThrow({ where: { bookingId } });
+-      expect(['INITIATED', 'PENDING']).toContain(payment.status);
+-      expect(Number(payment.amount)).toBe(150000);
+-
+-      // Webhook oldidan: bron hali tasdiqlanmagan
+-      const beforeWebhook = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-      expect(beforeWebhook.status).not.toBe('CONFIRMED');
+-
+-      // 3) Webhook: to'lov muvaffaqiyatli (server-to-server)
+-      const webhookBody = {
+-        transactionId: payment.transactionId ?? `mock-tx-${randomUUID()}`,
+-        bookingId,
+-        status: 'SUCCESS',
+-        amount: Number(payment.amount),
+-        idempotencyKey: payment.idempotencyKey,
+-      };
+-      const webhook = await http.post('/api/v1/payments/webhook/mock').set(sign(webhookBody)).send(webhookBody);
+-      expect(webhook.status).toBe(200);
+-      expect(webhook.body).toEqual({ received: true });
+-
+-      // 4) Booking = CONFIRMED, Payment = SUCCESS (bazada)
+-      const booking = await prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
+-      const paymentAfter = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+-      expect(booking.status).toBe('CONFIRMED');
+-      expect(paymentAfter.status).toBe('SUCCESS');
+-
+-      // 5) API orqali ham tasdiqlash
+-      const apiBooking = await http.get(`/api/v1/bookings/${bookingId}`).set(auth).expect(200);
+-      expect(apiBooking.body.status).toBe('CONFIRMED');
+-
+-      const apiPayment = await http.get(`/api/v1/payments/${payment.id}`).set(auth).expect(200);
+-      expect(apiPayment.body.status).toBe('SUCCESS');
+-
+-      // 6) Foydalanuvchiga notification yaratilgan
+-      const notif = await prisma.notification.count({
+-        where: { userId: reg.body.user.id, type: 'BOOKING_CONFIRMED' },
+-      });
+-      expect(notif).toBe(1);
+-
+-      finished.push({ bookingId, paymentId: payment.id });
+-    });
+-  });
+-
+-  it('ikkala oqim bir-biridan mustaqil (turli booking va payment)', () => {
+-    expect(finished).toHaveLength(2);
+-    expect(finished[0].bookingId).not.toBe(finished[1].bookingId);
+-    expect(finished[0].paymentId).not.toBe(finished[1].paymentId);
+-  });
+-});
+diff --git a/test/duplicate-webhook.e2e-spec.ts b/test/duplicate-webhook.e2e-spec.ts
+new file mode 100644
+index 0000000..1e8228b
+--- /dev/null
++++ b/test/duplicate-webhook.e2e-spec.ts
+@@ -0,0 +1,66 @@
++import {
++  cleanup, createBooking, createE2eApp, createFixture, E2eCtx, Fixture,
++  initiatePayment, postWebhook, registerAndLogin, TestUser, webhookFor,
++} from './helpers/e2e';
++
++describe('Duplicate webhook (e2e): idempotentlik', () => {
++  let ctx: E2eCtx;
++  let fx: Fixture;
++  let user: TestUser;
++
++  beforeAll(async () => {
++    ctx = await createE2eApp();
++    fx = await createFixture(ctx.prisma, 'dup');
++    user = await registerAndLogin(ctx.http, 'dup-user');
++  });
++
++  afterAll(async () => {
++    await cleanup(ctx.prisma, fx, [user]);
++    await ctx.app.close();
++  });
++
++  const confirmedCount = () =>
++    ctx.prisma.notification.count({ where: { userId: user.id, type: 'BOOKING_CONFIRMED' } });
++
++  it('bir xil SUCCESS webhook ketma-ket ikki marta: ikkalasi 200, 1 ta Payment, 1 ta bildirishnoma', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 10);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++    const payload = webhookFor(pay, 'SUCCESS');
++    const before = await confirmedCount();
++
++    const first = await postWebhook(ctx.http, payload);
++    const second = await postWebhook(ctx.http, payload);
++
++    expect(first.status).toBe(200);
++    expect(second.status).toBe(200);
++    expect((await ctx.prisma.booking.findUnique({ where: { id: booking.id } }))!.status).toBe('CONFIRMED');
++    expect(await ctx.prisma.payment.count({ where: { bookingId: booking.id } })).toBe(1);
++    expect((await confirmedCount()) - before).toBe(1);
++  });
++
++  it('bir vaqtda (parallel) 2 ta bir xil webhook: baribir 1 ta bildirishnoma', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 11);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++    const payload = webhookFor(pay, 'SUCCESS');
++    const before = await confirmedCount();
++
++    const [a, b] = await Promise.all([postWebhook(ctx.http, payload), postWebhook(ctx.http, payload)]);
++
++    expect(a.status).toBe(200);
++    expect(b.status).toBe(200);
++    expect((await ctx.prisma.booking.findUnique({ where: { id: booking.id } }))!.status).toBe('CONFIRMED');
++    expect((await confirmedCount()) - before).toBe(1);
++  });
++
++  it('SUCCESS dan keyin kelgan FAILED webhook holatni buzmaydi', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 12);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++
++    await postWebhook(ctx.http, webhookFor(pay, 'SUCCESS')).expect(200);
++    const late = await postWebhook(ctx.http, webhookFor(pay, 'FAILED', { failureReason: 'LATE' }));
++
++    expect(late.status).toBe(200);
++    expect((await ctx.prisma.booking.findUnique({ where: { id: booking.id } }))!.status).toBe('CONFIRMED');
++    expect((await ctx.prisma.payment.findUnique({ where: { id: pay.id } }))!.status).toBe('SUCCESS');
++  });
++});
+diff --git a/test/helpers/e2e.ts b/test/helpers/e2e.ts
+new file mode 100644
+index 0000000..3e9d83c
+--- /dev/null
++++ b/test/helpers/e2e.ts
+@@ -0,0 +1,228 @@
++import { INestApplication, ValidationPipe } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
++import { ThrottlerGuard } from '@nestjs/throttler';
++import { createHmac, randomUUID } from 'crypto';
++import request = require('supertest');
++import { AppModule } from '../../src/app.module';
++import { AllExceptionsFilter } from '../../src/common/filters/all-exceptions.filter';
++import { PrismaService } from '../../src/prisma/prisma.service';
++
++/** Test uchun webhook sirri. Guard process.env.PAYMENT_WEBHOOK_SECRET ni har so'rovda o'qiydi. */
++export const WEBHOOK_SECRET = 'e2e-webhook-secret';
++
++export interface E2eCtx {
++  app: INestApplication;
++  prisma: PrismaService;
++  http: ReturnType<typeof request>;
++}
++
++/**
++ * Haqiqiy AppModule bilan test ilova.
++ * - rawBody: true  -> WebhookSignatureGuard HMAC'ni xom tanadan hisoblay oladi
++ * - ThrottlerGuard o'chirilgan -> register/login 5/15 daqiqa limitga tushmaydi
++ * - imzoni o'tkazib yuborish (SKIP_SIGNATURE) o'chiriladi: testlar HAQIQIY imzo bilan ishlaydi
++ */
++export async function createE2eApp(): Promise<E2eCtx> {
++  process.env.PAYMENT_WEBHOOK_SECRET = WEBHOOK_SECRET;
++  delete process.env.PAYMENT_WEBHOOK_SKIP_SIGNATURE;
++
++  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
++    .overrideGuard(ThrottlerGuard)
++    .useValue({ canActivate: () => true })
++    .compile();
++
++  const app = moduleRef.createNestApplication({ rawBody: true });
++  app.setGlobalPrefix('api');
++  app.useGlobalPipes(
++    new ValidationPipe({
++      whitelist: true,
++      forbidNonWhitelisted: true,
++      transform: true,
++      transformOptions: { enableImplicitConversion: true },
++    }),
++  );
++  app.useGlobalFilters(new AllExceptionsFilter());
++  await app.init();
++
++  return { app, prisma: app.get(PrismaService), http: request(app.getHttpServer()) };
++}
++
++export interface Fixture {
++  ownerId: string;
++  stadiumId: string;
++  fieldId: string;
++}
++
++/** Har test fayli uchun alohida owner + stadion + maydon (08:00-23:00, har kuni). */
++export async function createFixture(prisma: PrismaService, label: string): Promise<Fixture> {
++  const owner = await prisma.user.create({
++    data: {
++      email: `owner-${label}-${randomUUID()}@e2e.local`,
++      passwordHash: 'not-a-real-hash',
++      firstName: 'Owner',
++      lastName: label,
++      role: 'OWNER',
++      isOwnerVerified: true,
++      status: 'ACTIVE',
++    },
++  });
++  const stadium = await prisma.stadium.create({
++    data: {
++      ownerId: owner.id,
++      name: `E2E ${label} ${randomUUID().slice(0, 8)}`,
++      address: 'E2E street 1',
++      latitude: 41.2995,
++      longitude: 69.2401,
++      phone: '+998901234567',
++      status: 'ACTIVE',
++    },
++  });
++  const field = await prisma.field.create({
++    data: {
++      stadiumId: stadium.id,
++      name: 'E2E Pitch',
++      fieldType: 'ARTIFICIAL_GRASS',
++      capacity: 10,
++      size: '30x40',
++      pricePerHour: 150000,
++      isActive: true,
++      workingHours: {
++        create: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
++          dayOfWeek,
++          openTime: '08:00',
++          closeTime: '23:00',
++          isClosed: false,
++        })),
++      },
++    },
++  });
++  return { ownerId: owner.id, stadiumId: stadium.id, fieldId: field.id };
++}
++
++export interface TestUser {
++  id: string;
++  email: string;
++  token: string;
++}
++
++/** register (token QAYTARMAYDI) -> login (token shu yerdan). Parol qoidasiga mos: katta+kichik+raqam. */
++export async function registerAndLogin(http: E2eCtx['http'], label: string): Promise<TestUser> {
++  const email = `${label}-${randomUUID()}@e2e.local`;
++  const password = 'Abcdef12';
++  await http
++    .post('/api/auth/register')
++    .send({ email, password, firstName: 'Test', lastName: label })
++    .expect(201);
++  const login = await http.post('/api/auth/login').send({ email, password });
++  // Hozir login 201 qaytaradi (Branch 9 dan keyin 200). Ikkalasini ham qabul qilamiz.
++  expect([200, 201]).toContain(login.status);
++  return { id: login.body.user.id, email, token: login.body.accessToken };
++}
++
++/**
++ * Ertangi kun, Toshkent vaqti (UTC+5) bilan `hourLocal`:00 dan 1 soat.
++ * `dayOffset` va soatni o'zgartirib, bir maydonda to'qnashmaydigan slotlar olinadi.
++ */
++export function slot(hourLocal: number, dayOffset = 1): { startTime: string; endTime: string } {
++  const now = new Date();
++  const start = new Date(
++    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + dayOffset, hourLocal - 5, 0, 0),
++  );
++  const end = new Date(start.getTime() + 60 * 60 * 1000);
++  return { startTime: start.toISOString(), endTime: end.toISOString() };
++}
++
++/** Bron yaratadi va javobni tekshiradi. */
++export async function createBooking(
++  http: E2eCtx['http'],
++  user: TestUser,
++  fieldId: string,
++  hourLocal: number,
++  dayOffset = 1,
++) {
++  const res = await http
++    .post('/api/bookings')
++    .set('Authorization', `Bearer ${user.token}`)
++    .send({ fieldId, ...slot(hourLocal, dayOffset) });
++  expect(res.status).toBe(201);
++  return res.body as { id: string; status: string; price: string | number };
++}
++
++/** To'lovni boshlaydi (POST /payments/initiate) va javobni qaytaradi. */
++export async function initiatePayment(http: E2eCtx['http'], user: TestUser, bookingId: string) {
++  const res = await http
++    .post('/api/payments/initiate')
++    .set('Authorization', `Bearer ${user.token}`)
++    .send({ bookingId });
++  expect(res.status).toBe(201);
++  return res.body as {
++    id: string;
++    bookingId: string;
++    status: string;
++    amount: string;
++    transactionId: string;
++    idempotencyKey: string;
++  };
++}
++
++export interface WebhookPayload {
++  transactionId: string;
++  bookingId: string;
++  idempotencyKey: string;
++  status: 'SUCCESS' | 'FAILED';
++  amount: number;
++  failureReason?: string;
++}
++
++/** HMAC-SHA256(xom tana, WEBHOOK_SECRET) -> hex. Server ham xuddi shunday hisoblaydi. */
++export function sign(rawBody: string): string {
++  return createHmac('sha256', WEBHOOK_SECRET).update(rawBody).digest('hex');
++}
++
++/**
++ * Webhook yuboradi. Tana JSON.stringify bilan BIR MARTA qilinadi va aynan shu satr
++ * ham imzolanadi, ham yuboriladi (aks holda imzo mos kelmaydi).
++ * `signature`: undefined -> to'g'ri imzo; string -> shu imzo; null -> imzosiz.
++ */
++export function postWebhook(
++  http: E2eCtx['http'],
++  payload: WebhookPayload,
++  signature?: string | null,
++) {
++  const raw = JSON.stringify(payload);
++  const req = http.post('/api/payments/webhook/mock').set('Content-Type', 'application/json');
++  if (signature !== null) req.set('x-signature', signature ?? sign(raw));
++  return req.send(raw);
++}
++
++/** Webhook payloadini initiate javobidan quradi. */
++export function webhookFor(
++  pay: { bookingId: string; idempotencyKey: string; amount: string; transactionId: string },
++  status: 'SUCCESS' | 'FAILED' = 'SUCCESS',
++  extra: Partial<WebhookPayload> = {},
++): WebhookPayload {
++  return {
++    transactionId: pay.transactionId,
++    bookingId: pay.bookingId,
++    idempotencyKey: pay.idempotencyKey,
++    status,
++    amount: Number(pay.amount),
++    ...extra,
++  };
++}
++
++/** Fixture va foydalanuvchilar yaratgan hamma narsani o'chiradi (xato bo'lsa ham testni yiqitmaydi). */
++export async function cleanup(prisma: PrismaService, fixture: Fixture, users: TestUser[]): Promise<void> {
++  const userIds = users.map((u) => u.id);
++  try {
++    await prisma.notification.deleteMany({ where: { userId: { in: userIds } } });
++    await prisma.payment.deleteMany({ where: { booking: { fieldId: fixture.fieldId } } });
++    await prisma.booking.deleteMany({ where: { fieldId: fixture.fieldId } });
++    await prisma.stadium.delete({ where: { id: fixture.stadiumId } }); // field + workingHours cascade
++    await prisma.user.deleteMany({ where: { id: { in: [...userIds, fixture.ownerId] } } });
++  } catch (e) {
++    // Tozalash muvaffaqiyatsiz bo'lsa ham test natijasiga ta'sir qilmasin
++    // eslint-disable-next-line no-console
++    console.warn('e2e cleanup warning:', (e as Error).message);
++  }
++}
+diff --git a/test/payment-failure.e2e-spec.ts b/test/payment-failure.e2e-spec.ts
+new file mode 100644
+index 0000000..2a5485b
+--- /dev/null
++++ b/test/payment-failure.e2e-spec.ts
+@@ -0,0 +1,100 @@
++import { BookingExpiryService } from '../src/bookings/booking-expiry.service';
++import {
++  cleanup, createBooking, createE2eApp, createFixture, E2eCtx, Fixture,
++  initiatePayment, postWebhook, registerAndLogin, TestUser, webhookFor,
++} from './helpers/e2e';
++
++describe('Payment failure & security (e2e)', () => {
++  let ctx: E2eCtx;
++  let fx: Fixture;
++  let user: TestUser;
++
++  beforeAll(async () => {
++    ctx = await createE2eApp();
++    fx = await createFixture(ctx.prisma, 'fail');
++    user = await registerAndLogin(ctx.http, 'fail-user');
++  });
++
++  afterAll(async () => {
++    await cleanup(ctx.prisma, fx, [user]);
++    await ctx.app.close();
++  });
++
++  const bookingStatus = async (id: string) =>
++    (await ctx.prisma.booking.findUnique({ where: { id } }))!.status;
++
++  it('FAILED webhook: Payment FAILED, bron PENDING, PAYMENT_FAILED bildirishnoma', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 10);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++
++    const res = await postWebhook(ctx.http, webhookFor(pay, 'FAILED', { failureReason: 'INSUFFICIENT_FUNDS' }));
++
++    expect(res.status).toBe(200);
++    expect((await ctx.prisma.payment.findUnique({ where: { id: pay.id } }))!.status).toBe('FAILED');
++    expect(await bookingStatus(booking.id)).toBe('PENDING');
++    expect(await ctx.prisma.notification.count({ where: { userId: user.id, type: 'PAYMENT_FAILED' } })).toBeGreaterThan(0);
++  });
++
++  it('FAILED dan keyin qayta urinish: yangi kalit, eski webhook e\'tiborsiz, yangisi bronni tasdiqlaydi', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 11);
++    const first = await initiatePayment(ctx.http, user, booking.id);
++    await postWebhook(ctx.http, webhookFor(first, 'FAILED')).expect(200);
++
++    const retry = await initiatePayment(ctx.http, user, booking.id);
++    expect(retry.idempotencyKey).not.toBe(first.idempotencyKey);
++    expect(retry.id).toBe(first.id); // Payment.bookingId UNIQUE: bir xil qator qayta ishlatiladi
++
++    // Eski urinishning kech kelgan SUCCESS webhooki yangi urinishni buzmasligi kerak
++    const stale = await postWebhook(ctx.http, webhookFor(first, 'SUCCESS'));
++    expect(stale.status).toBe(200);
++    expect(await bookingStatus(booking.id)).toBe('PAYMENT_PENDING');
++
++    await postWebhook(ctx.http, webhookFor(retry, 'SUCCESS')).expect(200);
++    expect(await bookingStatus(booking.id)).toBe('CONFIRMED');
++  });
++
++  it('summa mos kelmasa 400 PAYMENT_AMOUNT_MISMATCH, bron o\'zgarmaydi', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 12);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++
++    const res = await postWebhook(ctx.http, webhookFor(pay, 'SUCCESS', { amount: Number(pay.amount) + 1 }));
++
++    expect(res.status).toBe(400);
++    expect(res.body.error).toBe('PAYMENT_AMOUNT_MISMATCH');
++    expect(await bookingStatus(booking.id)).toBe('PAYMENT_PENDING');
++  });
++
++  it('imzo: yo\'q -> 403, noto\'g\'ri -> 403 (bron o\'zgarmaydi)', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 13);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++    const payload = webhookFor(pay, 'SUCCESS');
++
++    expect((await postWebhook(ctx.http, payload, null)).status).toBe(403);
++    expect((await postWebhook(ctx.http, payload, 'deadbeef')).status).toBe(403);
++    expect(await bookingStatus(booking.id)).toBe('PAYMENT_PENDING');
++  });
++
++  it('noma\'lum provider -> 400', async () => {
++    const res = await ctx.http.post('/api/payments/webhook/stripe').send({});
++    expect([400, 404]).toContain(res.status);
++  });
++
++  it('muddati o\'tgan bron EXPIRED bo\'ladi va unga to\'lov boshlab bo\'lmaydi', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 14);
++    await ctx.prisma.booking.update({
++      where: { id: booking.id },
++      data: { createdAt: new Date(Date.now() - 60 * 60 * 1000) }, // 1 soat oldin
++    });
++
++    // Cron'ni kutmaymiz, metodni to'g'ridan-to'g'ri chaqiramiz
++    await ctx.app.get(BookingExpiryService).expireStaleBookings();
++
++    expect(await bookingStatus(booking.id)).toBe('EXPIRED');
++    const res = await ctx.http
++      .post('/api/payments/initiate')
++      .set('Authorization', `Bearer ${user.token}`)
++      .send({ bookingId: booking.id });
++    expect(res.status).toBe(400);
++    expect(res.body.error).toBe('BOOKING_INVALID_STATE');
++  });
++});
+diff --git a/test/payment-flow.e2e-spec.ts b/test/payment-flow.e2e-spec.ts
+new file mode 100644
+index 0000000..19ba07d
+--- /dev/null
++++ b/test/payment-flow.e2e-spec.ts
+@@ -0,0 +1,85 @@
++import {
++  cleanup, createBooking, createE2eApp, createFixture, E2eCtx, Fixture,
++  initiatePayment, postWebhook, registerAndLogin, TestUser, webhookFor,
++} from './helpers/e2e';
++
++describe('Payment flow (e2e): bron -> initiate -> webhook -> CONFIRMED', () => {
++  let ctx: E2eCtx;
++  let fx: Fixture;
++  let user: TestUser;
++  let other: TestUser;
++
++  beforeAll(async () => {
++    ctx = await createE2eApp();
++    fx = await createFixture(ctx.prisma, 'flow');
++    user = await registerAndLogin(ctx.http, 'flow-user');
++    other = await registerAndLogin(ctx.http, 'flow-other');
++  });
++
++  afterAll(async () => {
++    await cleanup(ctx.prisma, fx, [user, other]);
++    await ctx.app.close();
++  });
++
++  it('to\'liq oqim: initiate -> GET payment -> SUCCESS webhook -> booking CONFIRMED', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 10);
++    expect(booking.status).toBe('PENDING');
++
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++    expect(pay.status).toBe('PENDING');
++    expect(pay.bookingId).toBe(booking.id);
++    expect(Number(pay.amount)).toBe(Number(booking.price));
++    expect(pay.idempotencyKey).toBeTruthy();
++    expect((await ctx.prisma.booking.findUnique({ where: { id: booking.id } }))!.status).toBe('PAYMENT_PENDING');
++
++    const got = await ctx.http.get(`/api/payments/${pay.id}`).set('Authorization', `Bearer ${user.token}`);
++    expect(got.status).toBe(200);
++    expect(got.body.id).toBe(pay.id);
++
++    const hook = await postWebhook(ctx.http, webhookFor(pay, 'SUCCESS'));
++    expect(hook.status).toBe(200);
++    expect(hook.body).toEqual({ received: true });
++
++    expect((await ctx.prisma.booking.findUnique({ where: { id: booking.id } }))!.status).toBe('CONFIRMED');
++    expect((await ctx.prisma.payment.findUnique({ where: { id: pay.id } }))!.status).toBe('SUCCESS');
++    const notifs = await ctx.prisma.notification.count({ where: { userId: user.id, type: 'BOOKING_CONFIRMED' } });
++    expect(notifs).toBe(1);
++  });
++
++  it('GET /payments/:id: begona foydalanuvchi 403, tokensiz 401, mavjud emas 404, UUID emas 400', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 11);
++    const pay = await initiatePayment(ctx.http, user, booking.id);
++
++    await ctx.http.get(`/api/payments/${pay.id}`).set('Authorization', `Bearer ${other.token}`).expect(403);
++    await ctx.http.get(`/api/payments/${pay.id}`).expect(401);
++    await ctx.http
++      .get('/api/payments/00000000-0000-4000-8000-000000000000')
++      .set('Authorization', `Bearer ${user.token}`)
++      .expect(404);
++    await ctx.http.get('/api/payments/not-a-uuid').set('Authorization', `Bearer ${user.token}`).expect(400);
++  });
++
++  it('initiate: begona bron 403, tokensiz 401, noto\'g\'ri bookingId 400, ikkinchi marta 400', async () => {
++    const booking = await createBooking(ctx.http, user, fx.fieldId, 12);
++
++    await ctx.http.post('/api/payments/initiate').send({ bookingId: booking.id }).expect(401);
++    await ctx.http
++      .post('/api/payments/initiate')
++      .set('Authorization', `Bearer ${other.token}`)
++      .send({ bookingId: booking.id })
++      .expect(403);
++    await ctx.http
++      .post('/api/payments/initiate')
++      .set('Authorization', `Bearer ${user.token}`)
++      .send({ bookingId: 'abc' })
++      .expect(400);
++
++    await initiatePayment(ctx.http, user, booking.id);
++    const again = await ctx.http
++      .post('/api/payments/initiate')
++      .set('Authorization', `Bearer ${user.token}`)
++      .send({ bookingId: booking.id });
++    expect(again.status).toBe(400);
++    expect(again.body.error).toBe('BOOKING_INVALID_STATE');
++  });
++});
